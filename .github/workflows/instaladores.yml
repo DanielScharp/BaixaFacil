@@ -1,8 +1,8 @@
 name: Instaladores
 
 # Gera o instalador do Windows e os do Mac (chip Apple e Intel).
-# Os arquivos ficam em "Artifacts" na página da execução. Ao criar uma tag
-# v* (ex.: v1.4.0), eles também são publicados numa Release.
+# Os arquivos ficam em "Artifacts" na página da execução. Na main, quando a
+# VERSION do app.py ainda não tem Release, ela é criada (tag v<versão>).
 on:
   push:
     branches: [main, 'claude/**']
@@ -86,10 +86,11 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: installers
@@ -97,4 +98,11 @@ jobs:
       - name: Publicar Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" installers/* --repo "$GITHUB_REPOSITORY" --title "Baixa Fácil $GITHUB_REF_NAME" --notes "Instalador do Windows e do Mac (chip Apple e Intel)."
+        run: |
+          TAG="v$(grep -oP "^VERSION = '\K[^']+" app.py)"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG já existe; nada a fazer."
+            exit 0
+          fi
+          gh release create "$TAG" installers/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Baixa Fácil $TAG" --notes-file packaging/release-notes.md
