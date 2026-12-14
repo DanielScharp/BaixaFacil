@@ -1,0 +1,5 @@
+# Dependências usadas só para gerar os instaladores (GitHub Actions).
+yt-dlp[default]
+imageio-ffmpeg
+pyinstaller>=6.10
+pillow

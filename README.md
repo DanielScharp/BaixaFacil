@@ -121,6 +121,30 @@ Dentro do `app.py`, as responsabilidades estão divididas em funções bem defin
 
 ---
 
+## 📦 Instaladores (Windows e Mac)
+
+Os instaladores trazem tudo embutido (Python, motor de download, FFmpeg e Node.js), então quem usa não precisa instalar nada.
+
+Eles são gerados automaticamente pelo GitHub Actions (workflow **Instaladores**) a cada push, e ficam em *Artifacts* na página da execução:
+
+| Arquivo | Para quem |
+|---|---|
+| `BaixaFacil-<versão>-Windows-Instalador.exe` | Windows 10/11 (64 bits). Instala sem pedir administrador e cria atalho na área de trabalho. |
+| `BaixaFacil-<versão>-Mac-AppleSilicon.dmg` | Macs com chip M1, M2, M3, M4 ou mais novo |
+| `BaixaFacil-<versão>-Mac-Intel.dmg` | Macs com processador Intel |
+
+Para saber qual Mac é: menu Apple > Sobre Este Mac. Se aparecer "Chip Apple M…", use o AppleSilicon; se aparecer "Processador Intel…", use o Intel.
+
+Os instaladores não são assinados (uso pessoal). Na primeira abertura:
+- **Windows:** se o SmartScreen avisar, clique em *Mais informações* > *Executar assim mesmo*.
+- **Mac:** depois do aviso, vá em *Ajustes do Sistema* > *Privacidade e Segurança* e clique em *Abrir Mesmo Assim*. Só precisa fazer uma vez.
+
+No app instalado, o motor atualizado pelo botão **Atualizar**, as configurações e os logs ficam na pasta de dados do usuário (`%LOCALAPPDATA%\BaixaFacil` no Windows, `~/Library/Application Support/BaixaFacil` no Mac), não na pasta do programa.
+
+Para gerar localmente: `python packaging/prepare_assets.py` e depois `pyinstaller packaging/BaixaFacil.spec --noconfirm`. O `.dmg` só pode ser gerado num Mac.
+
+---
+
 ## 🚀 Como rodar localmente
 
 **Pré-requisitos:** Windows, [Python 3](https://www.python.org/downloads/) (o projeto foi desenvolvido com Python 3.14) e [Node.js](https://nodejs.org/).
@@ -165,10 +189,11 @@ O motor de download é o [yt-dlp](https://github.com/yt-dlp/yt-dlp) e a convers�
 
 ## 🛣️ Próximos passos
 
-- [ ] Gerar um instalador ou executável único, sem exigir Python instalado
+- [x] Gerar um instalador ou executável único, sem exigir Python instalado
 - [ ] Fila com vários downloads
 - [ ] Suporte opcional a playlists
-- [ ] Versões para macOS e Linux
+- [x] Versão para macOS
+- [ ] Versão para Linux
 
 ---
 

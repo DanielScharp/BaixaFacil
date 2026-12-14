@@ -1,0 +1,19 @@
+BAIXA FÁCIL NO MAC
+
+1. Arraste "Baixa Fácil" para a pasta Aplicativos.
+2. Abra o Baixa Fácil pela pasta Aplicativos (ou pelo Launchpad).
+
+Na primeira vez, o macOS avisa que não pode verificar o desenvolvedor.
+Isso acontece porque o app não foi registrado na Apple (é de uso pessoal).
+Para liberar, uma vez só:
+
+  a. Clique em "OK" ou "Concluído" no aviso.
+  b. Abra Ajustes do Sistema > Privacidade e Segurança.
+  c. Role até o fim e clique em "Abrir Mesmo Assim" ao lado de "Baixa Fácil".
+  d. Confirme com a senha do Mac.
+
+Depois disso o app abre normalmente.
+
+Os downloads vão para a pasta Downloads/Baixa Facil (dá para trocar no app).
+O app já traz tudo o que precisa: não é preciso instalar Python, Node.js
+nem FFmpeg.

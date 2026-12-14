@@ -1,4 +1,4 @@
-BAIXA FÁCIL 1.3.0
+BAIXA FÁCIL 1.4.0
 
 Abra pelo atalho Baixa Fácil, na área de trabalho.
 1. Copie o link de um vídeo do YouTube e clique em Colar link.
@@ -24,8 +24,9 @@ Se o YouTube mudar e os downloads pararem, clique em Atualizar.
 Vídeos privados, removidos, com login obrigatório ou restrições podem não baixar.
 A qualidade depende do material original; converter para MP3 não melhora o áudio.
 
-Mantenha esta pasta no lugar: o atalho aponta para ela.
-Este aplicativo usa o Python e o Node.js já instalados neste computador.
+Instalado pelo instalador (Windows ou Mac), o app já traz tudo o que precisa:
+não é preciso instalar Python, Node.js nem FFmpeg. Rodando pelo código-fonte
+(python app.py), ele usa o Python e o Node.js instalados no computador.
 Motor de download: https://github.com/yt-dlp/yt-dlp
 Conversão de mídia: FFmpeg, incluído por imageio-ffmpeg.
 Dependências e respectivas licenças estão na pasta vendor.

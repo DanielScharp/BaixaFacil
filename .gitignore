@@ -34,3 +34,9 @@ desktop.ini
 .DS_Store
 .vscode/
 .idea/
+
+# Build dos instaladores
+/build/
+/dist/
+/installers/
+/packaging/assets/

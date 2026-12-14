@@ -4,13 +4,44 @@ import json
 import os
 import queue
 import shutil
+import signal
 import subprocess
 import sys
 import threading
 import time
 from urllib.parse import urlparse, parse_qs
 
-BASE = Path(__file__).resolve().parent
+IS_WINDOWS = sys.platform == 'win32'
+IS_MAC = sys.platform == 'darwin'
+# FROZEN: rodando como aplicativo instalado (PyInstaller), sem Python no computador.
+FROZEN = getattr(sys, 'frozen', False)
+APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
+# Arquivos que acompanham o app (FFmpeg, Node.js, ícone). No app instalado ficam
+# dentro do pacote e são somente leitura.
+RESOURCES = Path(getattr(sys, '_MEIPASS', APP_DIR))
+
+
+def data_folder():
+    """Pasta gravável para motor atualizado, configurações e logs.
+
+    Rodando pelo código-fonte, continua sendo a própria pasta do projeto. No app
+    instalado, a pasta do programa não deve ser alterada (no Mac isso quebraria
+    o pacote .app), então os dados ficam na pasta de dados do usuário.
+    """
+    if not FROZEN:
+        return APP_DIR
+    if IS_WINDOWS:
+        root = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local')
+    elif IS_MAC:
+        root = Path.home() / 'Library' / 'Application Support'
+    else:
+        root = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local' / 'share')
+    folder = root / 'BaixaFacil'
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+BASE = data_folder()
 LEGACY_VENDOR = BASE / 'vendor'
 RUNTIME_CONFIG = BASE / 'runtime.json'
 
@@ -28,11 +59,96 @@ def selected_runtime():
 
 
 RUNTIME = selected_runtime()
-sys.path.insert(0, str(RUNTIME if RUNTIME.exists() else LEGACY_VENDOR))
-PYTHON = str(Path(sys.executable).with_name('python.exe'))
+if len(sys.argv) > 2 and sys.argv[1] == '--check-runtime':
+    # Teste de uma pasta recém-instalada, antes de ela virar a versão ativa.
+    RUNTIME = Path(sys.argv[2])
+if RUNTIME.exists():
+    sys.path.insert(0, str(RUNTIME))
+elif LEGACY_VENDOR.exists():
+    sys.path.insert(0, str(LEGACY_VENDOR))
+# No app instalado, o motor que veio junto é usado até a primeira atualização.
+if IS_WINDOWS and not FROZEN:
+    PYTHON = str(Path(sys.executable).with_name('python.exe'))
+else:
+    PYTHON = sys.executable
 HIDDEN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-VERSION = '1.3.0'
+VERSION = '1.4.0'
 LOG_FOLDER = BASE / 'logs'
+UI_FONT = 'Segoe UI' if IS_WINDOWS else ('Helvetica Neue' if IS_MAC else 'DejaVu Sans')
+MONO_FONT = 'Consolas' if IS_WINDOWS else ('Menlo' if IS_MAC else 'DejaVu Sans Mono')
+
+
+def font(size, *style):
+    # O Tk do Mac desenha os pontos menores que no Windows.
+    return (UI_FONT, size + 2 if IS_MAC else size, *style)
+
+
+def self_command(*args):
+    """Comando para rodar o próprio app em modo de tarefa (--worker etc.)."""
+    if FROZEN:
+        executable = Path(sys.executable)
+        if IS_WINDOWS:
+            # Versão de console do app: permite ler a saída sem abrir janela preta.
+            executable = executable.with_name('BaixaFacil-tarefas.exe')
+        return [str(executable), *args]
+    return [PYTHON, str(APP_DIR / 'app.py'), *args]
+
+
+def gui_command():
+    """Comando para reabrir a janela depois de uma atualização."""
+    if FROZEN:
+        return [sys.executable]
+    if IS_WINDOWS:
+        return [str(Path(PYTHON).with_name('pythonw.exe')), str(APP_DIR / 'app.py')]
+    return [sys.executable, str(APP_DIR / 'app.py')]
+
+
+def ensure_executable(path):
+    if not IS_WINDOWS and path.is_file() and not os.access(path, os.X_OK):
+        try:
+            path.chmod(path.stat().st_mode | 0o755)
+        except OSError:
+            pass
+    return path
+
+
+def ffmpeg_path():
+    name = 'ffmpeg.exe' if IS_WINDOWS else 'ffmpeg'
+    for candidate in (RESOURCES / 'bin' / name, APP_DIR / 'bin' / name):
+        if candidate.is_file():
+            return ensure_executable(candidate)
+    try:
+        import imageio_ffmpeg
+        candidate = Path(imageio_ffmpeg.get_ffmpeg_exe())
+        if candidate.is_file():
+            return candidate
+    except Exception:
+        pass
+    found = shutil.which('ffmpeg')
+    return Path(found) if found else None
+
+
+def node_path():
+    name = 'node.exe' if IS_WINDOWS else 'node'
+    bundled = RESOURCES / 'node' / name
+    if bundled.is_file():
+        return ensure_executable(bundled)
+    found = shutil.which('node')
+    if found:
+        return Path(found)
+    common = ([Path(r'C:\Program Files\nodejs\node.exe')] if IS_WINDOWS else
+              [Path('/opt/homebrew/bin/node'), Path('/usr/local/bin/node')])
+    for candidate in common:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def popen_options():
+    """Processos filhos sem janela (Windows) e em grupo próprio (Mac/Linux)."""
+    if IS_WINDOWS:
+        return {'creationflags': HIDDEN}
+    return {'start_new_session': True}
 
 
 def normalize_url(value):
@@ -64,9 +180,14 @@ def download_options(kind, destination, quality, client=None):
         'windowsfilenames': True, 'noplaylist': True, 'overwrites': False,
         'continuedl': True, 'quiet': True, 'no_warnings': False,
         'socket_timeout': 25, 'retries': 3, 'fragment_retries': 3,
-        'cachedir': False, 'ffmpeg_location': str(BASE / 'bin'),
-        'js_runtimes': {'node': {'path': shutil.which('node') or r'C:\Program Files\nodejs\node.exe'}},
+        'cachedir': False,
     }
+    ffmpeg = ffmpeg_path()
+    if ffmpeg:
+        options['ffmpeg_location'] = str(ffmpeg)
+    node = node_path()
+    if node:
+        options['js_runtimes'] = {'node': {'path': str(node)}}
     if client:
         options['extractor_args'] = {'youtube': {'player_client': [client]}}
     if kind == 'mp3':
@@ -96,9 +217,12 @@ def media_details(path):
     """Lê o arquivo final para informar a qualidade real, não a solicitada."""
     try:
         import re
-        result = subprocess.run([str(BASE / 'bin' / 'ffmpeg.exe'), '-hide_banner', '-i', str(path)],
+        ffmpeg = ffmpeg_path()
+        if ffmpeg is None:
+            return 'Arquivo concluído'
+        result = subprocess.run([str(ffmpeg), '-hide_banner', '-i', str(path)],
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                encoding='utf-8', errors='replace', creationflags=HIDDEN)
+                                encoding='utf-8', errors='replace', **popen_options())
         output = result.stdout
         video = re.search(r'Video: ([^,]+).*?(\d{2,5})x(\d{2,5})', output)
         audio = re.search(r'Audio: ([^,]+)', output)
@@ -161,25 +285,93 @@ def update_runtime():
     target = BASE / f"runtime-{time.strftime('%Y%m%d-%H%M%S')}"
     try:
         target.mkdir()
-        command = [PYTHON, '-m', 'pip', 'install', '--disable-pip-version-check',
-                   '--target', str(target), 'yt-dlp[default]', 'imageio-ffmpeg',
-                   'bgutil-ytdlp-pot-provider']
-        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, encoding='utf-8', errors='replace', creationflags=HIDDEN)
-        if result.returncode:
-            raise RuntimeError(result.stdout[-1200:])
-        check = subprocess.run([PYTHON, '-c',
-                                f"import sys; sys.path.insert(0, r'{target}'); from yt_dlp import YoutubeDL; import yt_dlp; print(yt_dlp.version.__version__)"],
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                               encoding='utf-8', errors='replace', creationflags=HIDDEN)
+        if FROZEN:
+            # O app instalado não tem pip: baixa direto do PyPI as partes que mudam
+            # quando o YouTube muda. São pacotes só de Python, iguais em todo sistema.
+            download_wheels(target, ('yt-dlp', 'yt-dlp-ejs', 'bgutil-ytdlp-pot-provider'))
+        else:
+            command = [PYTHON, '-m', 'pip', 'install', '--disable-pip-version-check',
+                       '--target', str(target), 'yt-dlp[default]', 'imageio-ffmpeg',
+                       'bgutil-ytdlp-pot-provider']
+            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, encoding='utf-8', errors='replace', **popen_options())
+            if result.returncode:
+                raise RuntimeError(result.stdout[-1200:])
+        check = check_runtime(target)
         if check.returncode:
             raise RuntimeError(check.stdout[-1200:])
         activate_runtime(target)
-        emit('updated', version=check.stdout.strip())
+        emit('updated', version=check.stdout.strip().splitlines()[-1])
         return 0
     except Exception as error:
+        # Remove a pasta incompleta; a versão em uso continua a mesma.
+        shutil.rmtree(target, ignore_errors=True)
         emit('error', message=f'Atualização não foi aplicada: {error}')
         return 1
+
+
+def download_wheels(target, packages):
+    import ssl
+    import urllib.request
+    import zipfile
+    try:
+        import certifi
+        context = ssl.create_default_context(cafile=os.environ.get('SSL_CERT_FILE') or certifi.where())
+    except ImportError:
+        context = ssl.create_default_context()
+    def fetch(address):
+        request = urllib.request.Request(address, headers={'User-Agent': f'BaixaFacil/{VERSION}'})
+        with urllib.request.urlopen(request, timeout=60, context=context) as response:
+            return response.read()
+    for package in packages:
+        info = json.loads(fetch(f'https://pypi.org/pypi/{package}/json'))
+        wheels = [item for item in info['urls']
+                  if item['packagetype'] == 'bdist_wheel' and item['filename'].endswith('-none-any.whl')]
+        if not wheels:
+            raise RuntimeError(f'Pacote {package} sem versão compatível.')
+        archive = target / wheels[0]['filename']
+        archive.write_bytes(fetch(wheels[0]['url']))
+        with zipfile.ZipFile(archive) as content:
+            content.extractall(target)
+        archive.unlink()
+
+
+def check_runtime(folder):
+    """Confere, em outro processo, se o motor de uma pasta importa corretamente."""
+    return subprocess.run(self_command('--check-runtime', str(folder)),
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          encoding='utf-8', errors='replace', **popen_options())
+
+
+def print_runtime_version():
+    import yt_dlp
+    from yt_dlp import YoutubeDL  # noqa: F401
+    sys.stdout.reconfigure(encoding='utf-8')
+    print(yt_dlp.version.__version__, flush=True)
+    return 0
+
+
+def self_test():
+    """Usado no build: confere motor, FFmpeg e Node.js empacotados."""
+    import yt_dlp
+    sys.stdout.reconfigure(encoding='utf-8')
+    report = {'ytdlp': yt_dlp.version.__version__, 'ytdlp_file': yt_dlp.__file__,
+              'ffmpeg': None, 'node': None, 'data': str(BASE)}
+    ffmpeg = ffmpeg_path()
+    if ffmpeg:
+        result = subprocess.run([str(ffmpeg), '-version'], capture_output=True, text=True, **popen_options())
+        report['ffmpeg'] = (result.stdout.splitlines() or [''])[0]
+    node = node_path()
+    if node:
+        result = subprocess.run([str(node), '--version'], capture_output=True, text=True, **popen_options())
+        report['node'] = result.stdout.strip()
+    try:
+        import yt_dlp_ejs  # noqa: F401
+        report['ejs'] = True
+    except ImportError:
+        report['ejs'] = False
+    print(json.dumps(report), flush=True)
+    return 0 if report['ffmpeg'] and report['node'] and report['ejs'] else 1
 
 
 def healthcheck(destination):
@@ -187,18 +379,15 @@ def healthcheck(destination):
     try:
         # A janela não importa o motor diretamente. Isso evita bloquear a pasta
         # usada pelos processos separados que analisam e baixam os vídeos.
-        check = subprocess.run([PYTHON, '-c',
-                                f"import sys; sys.path.insert(0, r'{RUNTIME}'); import yt_dlp; from yt_dlp import YoutubeDL; print(yt_dlp.version.__version__)"],
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                               encoding='utf-8', errors='replace', creationflags=HIDDEN)
+        check = check_runtime(RUNTIME)
         if check.returncode:
             raise RuntimeError(check.stdout.strip())
-        ytdlp_version = check.stdout.strip()
+        ytdlp_version = check.stdout.strip().splitlines()[-1]
     except Exception as error:
         return {'ok': False, 'issues': [f'Motor de download indisponível: {error}']}
-    if not (BASE / 'bin' / 'ffmpeg.exe').is_file():
+    if ffmpeg_path() is None:
         issues.append('Conversor de áudio e vídeo não foi encontrado.')
-    if not shutil.which('node') and not Path(r'C:\Program Files\nodejs\node.exe').is_file():
+    if node_path() is None:
         issues.append('Componente de compatibilidade do YouTube não foi encontrado.')
     try:
         Path(destination).mkdir(parents=True, exist_ok=True)
@@ -274,38 +463,43 @@ def worker(url, kind, quality, destination):
 def main():
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
-    try:
-        import ctypes
-        ctypes.windll.shcore.SetProcessDpiAwareness(1)
-    except Exception:
-        pass
+    if IS_WINDOWS:
+        try:
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            pass
     root = tk.Tk()
     root.title(f'Baixa Fácil {VERSION} • YouTube')
     root.geometry('720x790')
     root.minsize(690, 760)
     root.configure(bg='#f3f5fa')
-    if (BASE / 'icon.ico').exists():
-        root.iconbitmap(str(BASE / 'icon.ico'))
+    icon = RESOURCES / 'icon.ico'
+    if IS_WINDOWS and icon.exists():
+        try:
+            root.iconbitmap(str(icon))
+        except tk.TclError:
+            pass
     style = ttk.Style(root)
     style.theme_use('clam')
-    style.configure('.', font=('Segoe UI', 11))
+    style.configure('.', font=font(11))
     style.configure('TFrame', background='#ffffff')
     style.configure('TLabel', background='#ffffff', foreground='#17243c')
     style.configure('TButton', padding=(14, 9), background='#eef1f7', borderwidth=0)
     style.map('TButton', background=[('active', '#e1e7f2')])
-    style.configure('Primary.TButton', background='#365cdb', foreground='white', font=('Segoe UI', 12, 'bold'), padding=13)
+    style.configure('Primary.TButton', background='#365cdb', foreground='white', font=font(12, 'bold'), padding=13)
     style.map('Primary.TButton', background=[('disabled', '#a6b3d8'), ('active', '#2847b8')], foreground=[('disabled', '#ffffff')])
     style.configure('TRadiobutton', background='white', padding=10)
     style.configure('Horizontal.TProgressbar', background='#365cdb', troughcolor='#edf0f6', borderwidth=0)
     panel = ttk.Frame(root, padding=28)
     panel.pack(fill='both', expand=True, padx=20, pady=20)
-    ttk.Label(panel, text='Baixa Fácil', font=('Segoe UI', 26, 'bold')).pack(anchor='w')
+    ttk.Label(panel, text='Baixa Fácil', font=font(26, 'bold')).pack(anchor='w')
     ttk.Label(panel, text='Seu vídeo ou áudio, em poucos cliques.', foreground='#65728a').pack(anchor='w', pady=(2, 24))
-    ttk.Label(panel, text='1. Cole o link do YouTube', font=('Segoe UI', 11, 'bold')).pack(anchor='w')
+    ttk.Label(panel, text='1. Cole o link do YouTube', font=font(11, 'bold')).pack(anchor='w')
     linkrow = ttk.Frame(panel)
     linkrow.pack(fill='x', pady=(9, 18))
     url = tk.StringVar()
-    entry = ttk.Entry(linkrow, textvariable=url, font=('Segoe UI', 11))
+    entry = ttk.Entry(linkrow, textvariable=url, font=font(11))
     entry.pack(side='left', fill='x', expand=True, ipady=8)
     def paste():
         try:
@@ -314,7 +508,7 @@ def main():
             status.set('Copie o link do vídeo primeiro.')
     pastebutton = ttk.Button(linkrow, text='Colar link', command=paste)
     pastebutton.pack(side='left', padx=(8, 0))
-    ttk.Label(panel, text='2. Escolha o formato', font=('Segoe UI', 11, 'bold')).pack(anchor='w')
+    ttk.Label(panel, text='2. Escolha o formato', font=font(11, 'bold')).pack(anchor='w')
     formats = ttk.Frame(panel)
     formats.pack(fill='x', pady=(5, 2))
     kind = tk.StringVar(value='mp4')
@@ -328,7 +522,7 @@ def main():
     raudio.pack(side='left', padx=(0, 12))
     roriginal = ttk.Radiobutton(audioformats, text='Original • Áudio sem conversão', value='audio', variable=kind)
     roriginal.pack(side='left')
-    ttk.Label(panel, text='3. Escolha a qualidade do vídeo', font=('Segoe UI', 11, 'bold')).pack(anchor='w', pady=(14, 0))
+    ttk.Label(panel, text='3. Escolha a qualidade do vídeo', font=font(11, 'bold')).pack(anchor='w', pady=(14, 0))
     quality = tk.StringVar(value='Melhor qualidade disponível')
     qualityrow = ttk.Frame(panel)
     qualityrow.pack(fill='x', pady=(7, 1))
@@ -337,8 +531,8 @@ def main():
     qualitybox.pack(side='left', fill='x', expand=True, ipady=6)
     qualitybutton = ttk.Button(qualityrow, text='Ver qualidades', command=lambda: analyze_video())
     qualitybutton.pack(side='left', padx=(8, 0))
-    ttk.Label(panel, text='Escolha MP4 para compatibilidade ou Máxima para preservar o melhor codec disponível.', foreground='#65728a', font=('Segoe UI', 9)).pack(anchor='w', pady=(0, 15))
-    ttk.Label(panel, text='4. Salvar em', font=('Segoe UI', 11, 'bold')).pack(anchor='w')
+    ttk.Label(panel, text='Escolha MP4 para compatibilidade ou Máxima para preservar o melhor codec disponível.', foreground='#65728a', font=font(9)).pack(anchor='w', pady=(0, 15))
+    ttk.Label(panel, text='4. Salvar em', font=font(11, 'bold')).pack(anchor='w')
     config = BASE / 'settings.json'
     default_folder = str(Path.home() / 'Downloads' / 'Baixa Facil')
     try:
@@ -368,7 +562,7 @@ def main():
     def execute(command):
         try:
             proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    text=True, encoding='utf-8', errors='replace', creationflags=HIDDEN, cwd=str(BASE))
+                                    text=True, encoding='utf-8', errors='replace', cwd=str(BASE), **popen_options())
             state['process'] = proc
             if state['cancel'].is_set():
                 terminate()
@@ -395,7 +589,7 @@ def main():
         state.update(analyzing=True, error='', logs=[])
         status.set('Consultando as qualidades disponíveis…')
         set_busy(True)
-        threading.Thread(target=execute, args=([PYTHON, str(BASE / 'app.py'), '--analyze', value],), daemon=True).start()
+        threading.Thread(target=execute, args=(self_command('--analyze', value),), daemon=True).start()
     def begin():
         if state['busy']:
             return
@@ -418,25 +612,38 @@ def main():
             config.write_text(json.dumps({'folder': folder.get()}, ensure_ascii=False), encoding='utf-8')
         except OSError:
             pass
-        threading.Thread(target=execute, args=([PYTHON, str(BASE / 'app.py'), '--worker', value, kind.get(), quality.get(), folder.get()],), daemon=True).start()
+        threading.Thread(target=execute, args=(self_command('--worker', value, kind.get(), quality.get(), folder.get()),), daemon=True).start()
     downloadbutton = ttk.Button(panel, text='↓  Baixar agora', style='Primary.TButton', command=begin)
     downloadbutton.pack(fill='x')
     ttk.Progressbar(panel, variable=progress, maximum=100).pack(fill='x', pady=(19, 9))
-    ttk.Label(panel, textvariable=status, wraplength=570, font=('Segoe UI', 10)).pack(anchor='w', fill='x')
+    ttk.Label(panel, textvariable=status, wraplength=570, font=font(10)).pack(anchor='w', fill='x')
     actions = ttk.Frame(panel)
     actions.pack(fill='x', pady=(17, 0))
     def open_folder():
         path = Path(folder.get())
         try:
             path.mkdir(parents=True, exist_ok=True)
-            os.startfile(str(path))
+            if IS_WINDOWS:
+                os.startfile(str(path))
+            else:
+                subprocess.Popen(['open' if IS_MAC else 'xdg-open', str(path)])
         except OSError as error:
             messagebox.showerror('Não foi possível abrir a pasta', str(error))
     ttk.Button(actions, text='Abrir pasta', command=open_folder).pack(side='left')
     def terminate():
         proc = state['process']
         if proc is not None and proc.poll() is None:
-            subprocess.run(['taskkill', '/PID', str(proc.pid), '/T', '/F'], creationflags=HIDDEN, capture_output=True)
+            if IS_WINDOWS:
+                subprocess.run(['taskkill', '/PID', str(proc.pid), '/T', '/F'], creationflags=HIDDEN, capture_output=True)
+            else:
+                # Encerra o processo e os filhos dele (FFmpeg, Node.js).
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
     def cancel():
         state['cancel'].set()
         status.set('Cancelando…')
@@ -451,13 +658,13 @@ def main():
         status.set('Atualizando o suporte ao YouTube…')
         set_busy(True)
         cancelbutton.configure(state='disabled')
-        threading.Thread(target=execute, args=([PYTHON, str(BASE / 'app.py'), '--update'],), daemon=True).start()
+        threading.Thread(target=execute, args=(self_command('--update'),), daemon=True).start()
     updatebutton = ttk.Button(actions, text='Atualizar', command=update)
     updatebutton.pack(side='right', padx=8)
     def details():
         window = tk.Toplevel(root)
         window.title('Detalhes do último download')
-        box = tk.Text(window, wrap='word', width=80, height=20, font=('Consolas', 10))
+        box = tk.Text(window, wrap='word', width=80, height=20, font=(MONO_FONT, 12 if IS_MAC else 10))
         box.pack(fill='both', expand=True, padx=12, pady=12)
         box.insert('1.0', '\n'.join(state['logs']) or 'Nenhum detalhe adicional.')
         box.configure(state='disabled')
@@ -502,8 +709,7 @@ def main():
                         progress.set(100)
                         status.set('Atualização concluída. Reiniciando o aplicativo…')
                         messagebox.showinfo('Atualização concluída', 'A nova versão do suporte ao YouTube foi verificada e será aberta agora.')
-                        subprocess.Popen([str(Path(PYTHON).with_name('pythonw.exe')), str(BASE / 'app.py')],
-                                         cwd=str(BASE), creationflags=HIDDEN)
+                        subprocess.Popen(gui_command(), cwd=str(BASE), **popen_options())
                         root.after(100, root.destroy)
                     elif state['done'] and event['code'] == 0:
                         progress.set(100)
@@ -538,6 +744,10 @@ def main():
 
 
 if __name__ == '__main__':
+    if '--check-runtime' in sys.argv:
+        raise SystemExit(print_runtime_version())
+    if '--self-test' in sys.argv:
+        raise SystemExit(self_test())
     if '--update' in sys.argv:
         raise SystemExit(update_runtime())
     if '--analyze' in sys.argv:

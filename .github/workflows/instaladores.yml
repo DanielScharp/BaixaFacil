@@ -1,0 +1,100 @@
+name: Instaladores
+
+# Gera o instalador do Windows e os do Mac (chip Apple e Intel).
+# Os arquivos ficam em "Artifacts" na página da execução. Ao criar uma tag
+# v* (ex.: v1.4.0), eles também são publicados numa Release.
+on:
+  push:
+    branches: [main, 'claude/**']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: Windows
+          - os: macos-15
+            label: AppleSilicon
+          - os: macos-15-intel
+            label: Intel
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Versão
+        id: version
+        run: echo "value=$(python -c "import re;print(re.search(r\"VERSION = '([^']+)'\", open('app.py',encoding='utf-8').read()).group(1))")" >> "$GITHUB_OUTPUT"
+
+      - name: Dependências de build
+        run: python -m pip install -r packaging/requirements-build.txt
+
+      - name: FFmpeg e Node.js embutidos
+        run: python packaging/prepare_assets.py
+
+      - name: Empacotar o aplicativo
+        run: pyinstaller packaging/BaixaFacil.spec --noconfirm --distpath dist --workpath build/pyinstaller
+
+      - name: Testar o app empacotado (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          dist/BaixaFacil/BaixaFacil-tarefas.exe --self-test
+          dist/BaixaFacil/BaixaFacil-tarefas.exe --update
+          dist/BaixaFacil/BaixaFacil-tarefas.exe --self-test | tee selftest.json
+          grep -q 'runtime-' selftest.json
+          timeout 60 dist/BaixaFacil/BaixaFacil.exe --smoke-test
+
+      - name: Testar o app empacotado (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          APP=dist/BaixaFacil.app/Contents/MacOS/BaixaFacil
+          file "$APP"
+          "$APP" --self-test
+          "$APP" --update
+          "$APP" --self-test | tee selftest.json
+          grep -q 'runtime-' selftest.json
+          gtimeout 60 "$APP" --smoke-test || timeout 60 "$APP" --smoke-test || "$APP" --smoke-test
+
+      - name: Instalador do Windows
+        if: runner.os == 'Windows'
+        run: |
+          choco install innosetup --no-progress -y
+          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" "//DMyVersion=${{ steps.version.outputs.value }}" packaging/windows-installer.iss
+
+      - name: DMG do Mac
+        if: runner.os == 'macOS'
+        run: bash packaging/make_dmg.sh "${{ steps.version.outputs.value }}" "${{ matrix.label }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BaixaFacil-${{ matrix.label }}
+          path: installers/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: installers
+          merge-multiple: true
+      - name: Publicar Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" installers/* --repo "$GITHUB_REPOSITORY" --title "Baixa Fácil $GITHUB_REF_NAME" --notes "Instalador do Windows e do Mac (chip Apple e Intel)."
